@@ -131,6 +131,7 @@ public sealed class AvaprojectExporter
         private readonly string _localMdb;
         private readonly string _partial;
         private Process? _proc;
+        private DateTime _apjTime;
         private readonly Dictionary<IntPtr, DateTime> _unknownSince = new();
 
         public Run(AvaprojectExporter x, string apj, string target, IProgress<string>? step, CancellationToken ct)
@@ -142,7 +143,7 @@ public sealed class AvaprojectExporter
             _ct = ct;
             _localApj = Path.Combine(x._workDir, "export.apj");
             _localMdb = Path.Combine(x._workDir, "export.mdb");
-            _partial = target + ".partial";
+            _partial = MdbPlacement.PartialPath(target);
         }
 
         public string Step { get; private set; } = "starting";
@@ -157,11 +158,19 @@ public sealed class AvaprojectExporter
         {
             Enter("copy");
             if (!File.Exists(_x._exePath)) throw new ExportDeferred($"AVAproject not found at {_x._exePath}");
-            if (File.Exists(_target)) return; // made by someone else since the scan: nothing to do
             if (!File.Exists(_apj))
             {
+                if (File.Exists(_target)) return; // the .apj is gone and its .mdb stays: nothing to do
                 if (!Directory.Exists(Path.GetDirectoryName(_apj))) throw new ExportDeferred("the .apj's folder or share is not reachable");
                 throw new ExportFailure("copy: source .apj missing");
+            }
+            // The version exported: the .mdb is stamped with it, so a save during the export shows as out of date.
+            _apjTime = File.GetLastWriteTimeUtc(_apj);
+            switch (MdbPlacement.BeforeExport(_target, _apjTime))
+            {
+                case null: break;
+                case PlaceResult.KeptCurrent: return; // a current .mdb, made by someone since the scan: nothing to do
+                case var refused: throw Refusal(refused.Value);
             }
             ResetWorkDir();
             File.Copy(_apj, _localApj, overwrite: true);
@@ -344,29 +353,28 @@ public sealed class AvaprojectExporter
             // The .mdb is complete; a stuck quit is not a failed export. Cleanup kills the process.
         }
 
-        /// <summary>Copy to &lt;base&gt;.mdb.partial beside the .apj, then rename. Never overwrites an existing .mdb.</summary>
+        /// <summary>
+        /// Puts the .mdb beside the .apj through &lt;base&gt;.mdb.partial and one rename, stamped with the .apj's time.
+        /// An out-of-date .mdb is replaced; a current one, made by someone meanwhile, is kept (<see cref="MdbPlacement"/>).
+        /// </summary>
         private void Move()
         {
-            if (File.Exists(_target)) return; // someone else's .mdb appeared meanwhile: keep theirs
-            var folder = Path.GetDirectoryName(_target)!;
-            try
+            switch (MdbPlacement.Place(_localMdb, _target, _apjTime))
             {
-                File.Copy(_localMdb, _partial, overwrite: true);
-                File.Move(_partial, _target, overwrite: false);
-            }
-            catch (IOException) when (File.Exists(_target))
-            {
-                // Lost the race to another export of the same file: keep the existing one.
-            }
-            catch (IOException) when (!Directory.Exists(folder))
-            {
-                throw new ExportDeferred("the .apj's folder or share is not reachable");
-            }
-            finally
-            {
-                TryDelete(_partial);
+                case PlaceResult.Written or PlaceResult.Replaced or PlaceResult.KeptCurrent: return;
+                case var refused: throw Refusal(refused);
             }
         }
+
+        /// <summary>Why the .mdb was not put in place: deferred when it is not the file's fault, else a failed attempt.</summary>
+        private Exception Refusal(PlaceResult result) => result switch
+        {
+            PlaceResult.Open => new ExportDeferred($"the .mdb is open ({Path.GetFileName(MdbPlacement.LockPath(_target))} beside it); the old one is kept"),
+            PlaceResult.InUse => new ExportDeferred("the .mdb is in use; the old one is kept"),
+            PlaceResult.FolderGone => new ExportDeferred("the .apj's folder or share is not reachable"),
+            PlaceResult.ReadOnly => new ExportFailure($"{Step}: the .mdb is read-only"),
+            _ => new InvalidOperationException($"{Step}: unexpected placement result {result}"),
+        };
 
         private void GuardAgainstLeak()
         {
