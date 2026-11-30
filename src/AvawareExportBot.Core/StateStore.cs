@@ -17,7 +17,8 @@ public sealed record FileRow(
     DateTime? RetryAfterUtc = null);
 
 /// <summary>One .apj seen by a scan.</summary>
-public sealed record ScannedApj(string Path, long SizeBytes, DateTime ModifiedUtc, bool HasMdb);
+/// <param name="MdbOutOfDate">Its .mdb is there but older than the .apj: the .apj was edited after the export.</param>
+public sealed record ScannedApj(string Path, long SizeBytes, DateTime ModifiedUtc, bool HasMdb, bool MdbOutOfDate = false);
 
 public sealed record ScanInfo(long Id, DateTime StartedUtc, DateTime? FinishedUtc, int ApjFound, int NeedingExport, int UnreadableDirs, bool Completed);
 
@@ -104,10 +105,18 @@ public sealed class StateStore : IDisposable
         }
     }
 
+    // UpsertSeen's conditions. Set expressions read the row as it was, so "changed" compares before the update.
+    private const string MdbCurrent = "($hasMdb AND NOT $stale)";
+    private const string ApjChanged = "(files.apj_modified_utc <> excluded.apj_modified_utc)";
+    private const string BackInQueue = $"(files.status = 'done' OR (files.status IN ('pending', 'failed') AND {ApjChanged}))";
+
     /// <summary>
-    /// Records what a scan saw. New .apj: 'pending', or 'done' when its .mdb exists. Known .apj: a .mdb present makes it
-    /// 'done'; a .mdb gone from a 'done' row makes it 'pending' again with no attempts; 'pending', 'exporting' and
-    /// 'failed' rows without a .mdb keep their status.
+    /// Records what a scan saw. A .apj needs an export when its .mdb is missing or out of date (older than the .apj).
+    /// New .apj: 'pending', or 'done' when its .mdb is current. Known .apj, first rule that matches:
+    /// a current .mdb makes it 'done'; an 'exporting' row is left as it is, its stored .apj time included, so a save made
+    /// during the export is seen as a change once it ends; a 'done' row goes back to 'pending' with no
+    /// attempts; a 'pending' or 'failed' row whose .apj was saved again since the last scan goes back to 'pending' with no
+    /// attempts and no retry wait (a new save is a new file); any other row keeps its status, attempts and retry wait.
     /// </summary>
     public void UpsertSeen(long scanId, IReadOnlyCollection<ScannedApj> batch, DateTime utcNow)
     {
@@ -115,28 +124,31 @@ public sealed class StateStore : IDisposable
         lock (_gate)
         {
             using var tx = _db.BeginTransaction();
-            using var cmd = Cmd("""
+            using var cmd = Cmd($"""
                 INSERT INTO files (path, size_bytes, apj_modified_utc, status, attempts, done_utc, seen_scan_id)
-                VALUES ($path, $size, $mod, CASE WHEN $hasMdb THEN 'done' ELSE 'pending' END, 0,
-                        CASE WHEN $hasMdb THEN $now END, $scan)
+                VALUES ($path, $size, $mod, CASE WHEN {MdbCurrent} THEN 'done' ELSE 'pending' END, 0,
+                        CASE WHEN {MdbCurrent} THEN $now END, $scan)
                 ON CONFLICT (path) DO UPDATE SET
                     size_bytes       = excluded.size_bytes,
-                    apj_modified_utc = excluded.apj_modified_utc,
+                    -- An exporting row keeps the time it was claimed with, so a save made during the export still counts
+                    -- as a change once the export ends, and a failed export then gets fresh attempts.
+                    apj_modified_utc = CASE WHEN files.status = 'exporting' THEN files.apj_modified_utc ELSE excluded.apj_modified_utc END,
                     seen_scan_id     = excluded.seen_scan_id,
                     status = CASE
-                        WHEN $hasMdb THEN 'done'
-                        WHEN files.status = 'done' THEN 'pending'
+                        WHEN {MdbCurrent} THEN 'done'
+                        WHEN {BackInQueue} THEN 'pending'
                         ELSE files.status END,
-                    attempts = CASE WHEN NOT $hasMdb AND files.status = 'done' THEN 0 ELSE files.attempts END,
-                    retry_after_utc = CASE WHEN $hasMdb OR files.status = 'done' THEN NULL ELSE files.retry_after_utc END,
+                    attempts = CASE WHEN NOT {MdbCurrent} AND {BackInQueue} THEN 0 ELSE files.attempts END,
+                    retry_after_utc = CASE WHEN {MdbCurrent} OR {BackInQueue} THEN NULL ELSE files.retry_after_utc END,
                     done_utc = CASE
-                        WHEN $hasMdb THEN COALESCE(files.done_utc, $now)
+                        WHEN {MdbCurrent} THEN COALESCE(files.done_utc, $now)
                         ELSE NULL END;
                 """, tx);
             var path = cmd.Parameters.Add("$path", SqliteType.Text);
             var size = cmd.Parameters.Add("$size", SqliteType.Integer);
             var mod = cmd.Parameters.Add("$mod", SqliteType.Text);
             var hasMdb = cmd.Parameters.Add("$hasMdb", SqliteType.Integer);
+            var stale = cmd.Parameters.Add("$stale", SqliteType.Integer);
             cmd.Parameters.AddWithValue("$now", Iso(utcNow));
             cmd.Parameters.AddWithValue("$scan", scanId);
             foreach (var apj in batch)
@@ -145,6 +157,7 @@ public sealed class StateStore : IDisposable
                 size.Value = apj.SizeBytes;
                 mod.Value = Iso(apj.ModifiedUtc);
                 hasMdb.Value = apj.HasMdb ? 1 : 0;
+                stale.Value = apj.HasMdb && apj.MdbOutOfDate ? 1 : 0;
                 cmd.ExecuteNonQuery();
             }
             tx.Commit();
