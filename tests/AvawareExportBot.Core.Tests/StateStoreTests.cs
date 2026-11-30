@@ -29,7 +29,7 @@ public sealed class StateStoreTests : IDisposable
         Assert.Null(store.Get(@"T:\new.apj")!.DoneUtc);
         Assert.Equal(FileStatus.Done, store.Get(@"T:\a.apj")!.Status);
 
-        // Saved after its .mdb: the row's time moves on and the .mdb is now older.
+        // The .apj is saved after its .mdb, so the row's time moves on and the .mdb is now older.
         Seen(store, Apj(@"T:\a.apj", daysOld: -1, hasMdb: true, stale: true));
         var row = store.Get(@"T:\a.apj")!;
         Assert.Equal(FileStatus.Pending, row.Status);
@@ -37,7 +37,7 @@ public sealed class StateStoreTests : IDisposable
         Assert.Null(row.DoneUtc);
         Assert.Null(row.RetryAfterUtc);
 
-        // Exported again: the new .mdb carries the .apj's time, so it is current.
+        // After the new export the .mdb carries the .apj's time, so it is current.
         Seen(store, Apj(@"T:\a.apj", daysOld: -1, hasMdb: true));
         Assert.Equal(FileStatus.Done, store.Get(@"T:\a.apj")!.Status);
     }
@@ -106,6 +106,22 @@ public sealed class StateStoreTests : IDisposable
         Assert.Equal(FileStatus.Exporting, store.Get(@"T:\a.apj")!.Status);
         Seen(store, Apj(@"T:\a.apj", daysOld: -2));
         Assert.Equal(FileStatus.Exporting, store.Get(@"T:\a.apj")!.Status);
+    }
+
+    [Fact]
+    public void Save_during_an_export_that_then_fails_gets_fresh_attempts()
+    {
+        using var store = Open();
+        Seen(store, Apj(@"T:\a.apj"));
+        var claimedAt = store.ClaimNext(_now)!.ApjModifiedUtc;
+        Seen(store, Apj(@"T:\a.apj", daysOld: -1));
+        Assert.Equal(claimedAt, store.Get(@"T:\a.apj")!.ApjModifiedUtc);
+
+        Assert.Equal(FileStatus.Failed, store.RecordFailure(@"T:\a.apj", "x", _now, maxAttempts: 1, _now));
+        Seen(store, Apj(@"T:\a.apj", daysOld: -1));
+        var row = store.Get(@"T:\a.apj")!;
+        Assert.Equal(FileStatus.Pending, row.Status);
+        Assert.Equal(0, row.Attempts);
     }
 
     [Fact]

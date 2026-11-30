@@ -113,7 +113,8 @@ public sealed class StateStore : IDisposable
     /// <summary>
     /// Records what a scan saw. A .apj needs an export when its .mdb is missing or out of date (older than the .apj).
     /// New .apj: 'pending', or 'done' when its .mdb is current. Known .apj, first rule that matches:
-    /// a current .mdb makes it 'done'; an 'exporting' row is left as it is; a 'done' row goes back to 'pending' with no
+    /// a current .mdb makes it 'done'; an 'exporting' row is left as it is, its stored .apj time included, so a save made
+    /// during the export is seen as a change once it ends; a 'done' row goes back to 'pending' with no
     /// attempts; a 'pending' or 'failed' row whose .apj was saved again since the last scan goes back to 'pending' with no
     /// attempts and no retry wait (a new save is a new file); any other row keeps its status, attempts and retry wait.
     /// </summary>
@@ -129,7 +130,9 @@ public sealed class StateStore : IDisposable
                         CASE WHEN {MdbCurrent} THEN $now END, $scan)
                 ON CONFLICT (path) DO UPDATE SET
                     size_bytes       = excluded.size_bytes,
-                    apj_modified_utc = excluded.apj_modified_utc,
+                    -- An exporting row keeps the time it was claimed with, so a save made during the export still counts
+                    -- as a change once the export ends, and a failed export then gets fresh attempts.
+                    apj_modified_utc = CASE WHEN files.status = 'exporting' THEN files.apj_modified_utc ELSE excluded.apj_modified_utc END,
                     seen_scan_id     = excluded.seen_scan_id,
                     status = CASE
                         WHEN {MdbCurrent} THEN 'done'

@@ -14,7 +14,10 @@ public sealed class ExportFailure : Exception
 /// <summary>Raised when an export cannot run for a reason that is not the file's: no attempt is counted.</summary>
 public sealed class ExportDeferred : Exception
 {
-    public ExportDeferred(string message) : base(message) { }
+    /// <param name="fileOnly">A wait on this one file (its .mdb is open), not a worker or share problem, so the worker
+    /// slot does not rest.</param>
+    public ExportDeferred(string message, bool fileOnly = false) : base(message) => FileOnly = fileOnly;
+    public bool FileOnly { get; }
 }
 
 /// <summary>
@@ -103,7 +106,7 @@ public sealed class AvaprojectExporter
         }
         catch (ExportDeferred d)
         {
-            return ExportOutcome.Defer($"{run.Step}: {d.Message}", watch.Elapsed);
+            return ExportOutcome.Defer($"{run.Step}: {d.Message}", watch.Elapsed, restSlot: !d.FileOnly);
         }
         catch (ExportFailure f)
         {
@@ -160,16 +163,16 @@ public sealed class AvaprojectExporter
             if (!File.Exists(_x._exePath)) throw new ExportDeferred($"AVAproject not found at {_x._exePath}");
             if (!File.Exists(_apj))
             {
-                if (File.Exists(_target)) return; // the .apj is gone and its .mdb stays: nothing to do
+                if (File.Exists(_target)) return; // The .apj is gone and its .mdb stays, so there is nothing to do.
                 if (!Directory.Exists(Path.GetDirectoryName(_apj))) throw new ExportDeferred("the .apj's folder or share is not reachable");
                 throw new ExportFailure("copy: source .apj missing");
             }
-            // The version exported: the .mdb is stamped with it, so a save during the export shows as out of date.
+            // This is the version exported. The .mdb is stamped with it, so a save during the export shows as out of date.
             _apjTime = File.GetLastWriteTimeUtc(_apj);
             switch (MdbPlacement.BeforeExport(_target, _apjTime))
             {
                 case null: break;
-                case PlaceResult.KeptCurrent: return; // a current .mdb, made by someone since the scan: nothing to do
+                case PlaceResult.KeptCurrent: return; // Someone made a current .mdb since the scan, so there is nothing to do.
                 case var refused: throw Refusal(refused.Value);
             }
             ResetWorkDir();
@@ -369,8 +372,8 @@ public sealed class AvaprojectExporter
         /// <summary>Why the .mdb was not put in place: deferred when it is not the file's fault, else a failed attempt.</summary>
         private Exception Refusal(PlaceResult result) => result switch
         {
-            PlaceResult.Open => new ExportDeferred($"the .mdb is open ({Path.GetFileName(MdbPlacement.LockPath(_target))} beside it); the old one is kept"),
-            PlaceResult.InUse => new ExportDeferred("the .mdb is in use; the old one is kept"),
+            PlaceResult.Open => new ExportDeferred("the .mdb is open in another program; the old one is kept", fileOnly: true),
+            PlaceResult.InUse => new ExportDeferred("the .mdb is in use; the old one is kept", fileOnly: true),
             PlaceResult.FolderGone => new ExportDeferred("the .apj's folder or share is not reachable"),
             PlaceResult.ReadOnly => new ExportFailure($"{Step}: the .mdb is read-only"),
             _ => new InvalidOperationException($"{Step}: unexpected placement result {result}"),

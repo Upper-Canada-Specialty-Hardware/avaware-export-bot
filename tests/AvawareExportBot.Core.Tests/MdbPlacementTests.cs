@@ -87,7 +87,8 @@ public sealed class MdbPlacementTests : IDisposable
     public void Replace_refused_as_access_denied_is_in_use_only_while_the_mdb_is_locked()
     {
         OldMdb(TimeSpan.FromHours(1));
-        var locked = new FakeFiles { MoveFails = new UnauthorizedAccessException("denied"), Locked = true };
+        var locked = new FakeFiles { MoveFails = new UnauthorizedAccessException("denied") };
+        locked.BeforeMove = () => locked.Locked = true;
         Assert.Equal(PlaceResult.InUse, MdbPlacement.Place(_local, _target, _apjTime, locked));
 
         var notLocked = new FakeFiles { MoveFails = new UnauthorizedAccessException("denied") };
@@ -97,21 +98,59 @@ public sealed class MdbPlacementTests : IDisposable
     }
 
     [Fact]
-    public void Mdb_open_in_access_is_left_alone()
+    public void Mdb_held_open_is_left_alone_before_any_export()
+    {
+        OldMdb(TimeSpan.FromHours(1));
+        var files = new FakeFiles { Locked = true };
+        Assert.Equal(PlaceResult.Open, MdbPlacement.BeforeExport(_target, _apjTime, files));
+        Assert.Equal(PlaceResult.Open, MdbPlacement.Place(_local, _target, _apjTime, files));
+        Assert.Equal(7, new FileInfo(_target).Length);
+        Assert.False(PartialLeft);
+    }
+
+    [Fact]
+    public void Mdb_held_open_by_a_real_handle_is_open()
+    {
+        if (!OperatingSystem.IsWindows()) return; // Share modes are a Windows feature; Linux locks are advisory.
+        OldMdb(TimeSpan.FromHours(1));
+        using (new FileStream(_target, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+            Assert.Equal(PlaceResult.Open, MdbPlacement.BeforeExport(_target, _apjTime));
+        Assert.Null(MdbPlacement.BeforeExport(_target, _apjTime));
+    }
+
+    [Fact]
+    public void Leftover_ldb_beside_an_unlocked_mdb_does_not_hold_it_back()
     {
         OldMdb(TimeSpan.FromHours(1));
         _dir.File("p/x.ldb");
-        Assert.Equal(PlaceResult.Open, MdbPlacement.BeforeExport(_target, _apjTime));
-        Assert.Equal(PlaceResult.Open, MdbPlacement.Place(_local, _target, _apjTime));
+        Assert.Null(MdbPlacement.BeforeExport(_target, _apjTime));
+        Assert.Equal(PlaceResult.Replaced, MdbPlacement.Place(_local, _target, _apjTime));
+    }
+
+    [Fact]
+    public void Sharing_violation_on_the_partial_fails_the_attempt()
+    {
+        OldMdb(TimeSpan.FromHours(1));
+        var files = new FakeFiles { CopyFails = new IOException("partial in use") { HResult = unchecked((int)0x80070020) } };
+        Assert.Throws<IOException>(() => MdbPlacement.Place(_local, _target, _apjTime, files));
         Assert.Equal(7, new FileInfo(_target).Length);
     }
 
     [Fact]
-    public void Lock_file_beside_a_current_mdb_does_not_matter()
+    public void Older_mdb_appearing_just_before_the_rename_fails_the_attempt()
     {
-        OldMdb(TimeSpan.Zero);
-        _dir.File("p/x.ldb");
-        Assert.Equal(PlaceResult.KeptCurrent, MdbPlacement.BeforeExport(_target, _apjTime));
+        var files = new FakeFiles { BeforeMove = () => _dir.File("p/x.mdb", _apjTime.AddHours(-1), bytes: 9) };
+        Assert.Throws<IOException>(() => MdbPlacement.Place(_local, _target, _apjTime, files));
+        Assert.Equal(9, new FileInfo(_target).Length);
+        Assert.False(PartialLeft);
+    }
+
+    [Fact]
+    public void Mdb_deleted_while_it_is_checked_counts_as_none()
+    {
+        OldMdb(TimeSpan.FromHours(1));
+        var files = new FakeFiles { AfterGetTime = () => File.Delete(_target) };
+        Assert.Null(MdbPlacement.BeforeExport(_target, _apjTime, files));
     }
 
     [Fact]
@@ -151,7 +190,7 @@ public sealed class MdbPlacementTests : IDisposable
     [Fact]
     public void Lock_probe_sees_a_file_held_open()
     {
-        if (!OperatingSystem.IsWindows()) return; // Windows share modes; Linux locks are advisory.
+        if (!OperatingSystem.IsWindows()) return; // Share modes are a Windows feature; Linux locks are advisory.
         OldMdb(TimeSpan.Zero);
         Assert.False(SystemMdbFiles.Instance.IsLocked(_target));
         using (new FileStream(_target, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
@@ -166,20 +205,29 @@ public sealed class MdbPlacementTests : IDisposable
     {
         private readonly SystemMdbFiles _real = SystemMdbFiles.Instance;
         public Action? AfterCopy { get; init; }
-        public Action? BeforeMove { get; init; }
+        public Action? AfterGetTime { get; init; }
+        public Action? BeforeMove { get; set; }
+        public Exception? CopyFails { get; init; }
         public Exception? MoveFails { get; init; }
-        public bool Locked { get; init; }
+        public bool Locked { get; set; }
 
         public bool Exists(string path) => _real.Exists(path);
         public bool DirectoryExists(string path) => _real.DirectoryExists(path);
         public FileAttributes GetAttributes(string path) => _real.GetAttributes(path);
-        public DateTime GetLastWriteTimeUtc(string path) => _real.GetLastWriteTimeUtc(path);
         public void SetLastWriteTimeUtc(string path, DateTime utc) => _real.SetLastWriteTimeUtc(path, utc);
         public void Delete(string path) => _real.Delete(path);
         public bool IsLocked(string path) => Locked;
 
+        public DateTime GetLastWriteTimeUtc(string path)
+        {
+            var time = _real.GetLastWriteTimeUtc(path);
+            AfterGetTime?.Invoke();
+            return time;
+        }
+
         public void Copy(string from, string to, bool overwrite)
         {
+            if (CopyFails is not null) throw CopyFails;
             _real.Copy(from, to, overwrite);
             AfterCopy?.Invoke();
         }

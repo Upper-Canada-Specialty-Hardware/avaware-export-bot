@@ -55,7 +55,7 @@ The same workflow builds it and attaches the exe and checksum, and later merges 
 
 The `.apj` files on the share are never opened or changed: each export works on a copy in the app's work folder.
 
-A `.mdb` older than its `.apj` is out of date: the `.apj` was edited after the export, within the same schedule version. The bot exports it again and swaps the new `.mdb` in with one rename, so the old one stays until the new one is complete. This holds for any `.mdb`, including one made by hand. Every `.mdb` the bot writes carries its `.apj`'s last write time, not the time of the export, so a `.apj` saved while it was being exported shows as out of date and is exported again. A `.mdb` that is open in Access (its `.ldb` beside it) is left alone and tried again in 5 minutes; a read-only one is left alone and counts as a failed attempt.
+A `.mdb` older than its `.apj` is out of date: the `.apj` was edited after the export, within the same schedule version. The bot exports it again and swaps the new `.mdb` in with one rename, so the old one stays until the new one is complete. This holds for any `.mdb`, including one made by hand. Every `.mdb` the bot writes carries its `.apj`'s last write time, not the time of the export, so a `.apj` saved while it was being exported shows as out of date and is exported again. A `.mdb` held open by another program, such as Access, is left alone and tried again in 5 minutes, and the worker goes on to the next file; a read-only one is left alone and counts as a failed attempt.
 
 ## Where it keeps its data
 
