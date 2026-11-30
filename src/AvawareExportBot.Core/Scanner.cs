@@ -4,11 +4,15 @@ namespace AvawareExportBot.Core;
 
 public sealed record ScanProgress(int DirectoriesSeen, int ApjFound, int NeedingExport);
 
-public sealed record ScanResult(long ScanId, int ApjFound, int NeedingExport, int UnreadableDirs, bool Completed, DateTime FinishedUtc);
+/// <param name="OutOfDate">How many of <paramref name="NeedingExport"/> have a .mdb that is older than their .apj.</param>
+public sealed record ScanResult(long ScanId, int ApjFound, int NeedingExport, int UnreadableDirs, bool Completed, DateTime FinishedUtc,
+    int OutOfDate = 0);
 
 /// <summary>
 /// Walks the root for .apj files and records them in the state store. A .apj needs an export when no file named
-/// &lt;same base name&gt;.mdb is in the same folder (names compared case-insensitively, as Windows does).
+/// &lt;same base name&gt;.mdb is in the same folder (names compared case-insensitively, as Windows does), or when that
+/// .mdb is out of date: its last write time is earlier than the .apj's, so the .apj was edited after the export.
+/// Equal times are current, since the bot stamps every .mdb it writes with the time of the .apj it was made from.
 /// The walk is done one directory at a time so an unreadable directory is logged and skipped instead of ending the scan,
 /// and directory links (reparse points) are not followed, so a link loop cannot trap it.
 /// </summary>
@@ -41,7 +45,7 @@ public sealed class Scanner
         var scanId = _store.BeginScan(_utcNow());
         _log.Info($"Scan {scanId} started: {root}");
         var watch = Stopwatch.StartNew();
-        int dirs = 0, found = 0, needing = 0;
+        int dirs = 0, found = 0, needing = 0, outOfDate = 0;
         var unreadable = new List<string>();
         var batch = new List<ScannedApj>(BatchSize);
         var lastReport = Stopwatch.StartNew();
@@ -83,14 +87,19 @@ public sealed class Scanner
                     continue;
                 }
 
-                var names = new HashSet<string>(files.Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
+                // The .mdb's time comes from the same listing as the .apj's: no extra file access.
+                var byName = new Dictionary<string, FileInfo>(StringComparer.OrdinalIgnoreCase);
+                foreach (var f in files) byName.TryAdd(f.Name, f);
                 foreach (var file in files)
                 {
                     if (!string.Equals(file.Extension, ".apj", StringComparison.OrdinalIgnoreCase)) continue;
-                    var hasMdb = names.Contains(Path.GetFileNameWithoutExtension(file.Name) + ".mdb");
+                    byName.TryGetValue(Path.GetFileNameWithoutExtension(file.Name) + ".mdb", out var mdb);
+                    var apjTime = file.LastWriteTimeUtc;
+                    var stale = mdb is not null && mdb.LastWriteTimeUtc < apjTime;
                     found++;
-                    if (!hasMdb) needing++;
-                    batch.Add(new ScannedApj(file.FullName, file.Length, file.LastWriteTimeUtc, hasMdb));
+                    if (mdb is null || stale) needing++;
+                    if (stale) outOfDate++;
+                    batch.Add(new ScannedApj(file.FullName, file.Length, apjTime, mdb is not null, stale));
                     if (batch.Count >= BatchSize) Flush();
                 }
 
@@ -135,7 +144,7 @@ public sealed class Scanner
         _store.FinishScan(scanId, finished, found, needing, unreadable, completed);
         progress?.Report(new ScanProgress(dirs, found, needing));
         _log.Info($"Scan {scanId} {(completed ? "finished" : "ended early")} in {watch.Elapsed:hh\\:mm\\:ss}: " +
-                  $"{found} .apj, {needing} need a .mdb, {unreadable.Count} unreadable folders.");
-        return new ScanResult(scanId, found, needing, unreadable.Count, completed, finished);
+                  $"{found} .apj, {needing} need a .mdb ({outOfDate} out of date), {unreadable.Count} unreadable folders.");
+        return new ScanResult(scanId, found, needing, unreadable.Count, completed, finished, outOfDate);
     }
 }

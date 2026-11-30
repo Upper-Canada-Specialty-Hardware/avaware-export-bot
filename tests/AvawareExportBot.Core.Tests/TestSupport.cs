@@ -117,7 +117,8 @@ public sealed class FakeScanner : IScanRunner
             return Task.FromResult(new ScanResult(id, 0, 0, 0, false, _clock.UtcNow));
         }
         _store.UpsertSeen(id, NextResult, _clock.UtcNow);
-        _store.FinishScan(id, _clock.UtcNow, NextResult.Count, NextResult.Count(r => !r.HasMdb), Array.Empty<string>(), completed: true);
-        return Task.FromResult(new ScanResult(id, NextResult.Count, NextResult.Count(r => !r.HasMdb), 0, true, _clock.UtcNow));
+        var needing = NextResult.Count(r => !r.HasMdb || r.MdbOutOfDate);
+        _store.FinishScan(id, _clock.UtcNow, NextResult.Count, needing, Array.Empty<string>(), completed: true);
+        return Task.FromResult(new ScanResult(id, NextResult.Count, needing, 0, true, _clock.UtcNow, NextResult.Count(r => r.MdbOutOfDate)));
     }
 }

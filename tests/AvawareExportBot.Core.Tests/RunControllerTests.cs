@@ -267,6 +267,21 @@ public sealed class RunControllerTests : IDisposable
     }
 
     [Fact]
+    public void Deferred_wait_on_one_file_leaves_the_slot_free()
+    {
+        Files(3);
+        _settings.Workers = 1;
+        _c.Start();
+        Step();
+        _runner.Finish(0, ExportOutcome.Defer("the .mdb is open in another program", TimeSpan.Zero, restSlot: false));
+        Assert.Equal(0, _store.Get(@"T:\p2.apj")!.Attempts);
+
+        Step();
+        Assert.Equal(2, _runner.Calls.Count); // The slot does not rest, so the next file starts at once.
+        Assert.Equal(@"T:\p1.apj", _runner.Calls[1].Path); // The deferred p2 waits out its retry time.
+    }
+
+    [Fact]
     public void First_scan_is_scheduled_from_the_last_completed_scan()
     {
         Files(1);

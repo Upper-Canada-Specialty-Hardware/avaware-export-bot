@@ -286,9 +286,10 @@ public sealed class RunController
                     _log.Info($"Worker {index}: cancelled: {slot.Path}");
                     break;
                 case ExportOutcomeKind.Deferred:
-                    // Not the file's fault: no attempt counted, the file waits a few minutes, the slot rests a minute.
+                    // Not the file's fault: no attempt is counted and the file waits a few minutes. The slot rests a minute
+                    // only for a worker or share problem; a wait on one file (an open .mdb) leaves it free for the next one.
                     _store.RecordDeferred(slot.Path, outcome.Error ?? "deferred", _clock.UtcNow + DeferredRetry);
-                    lock (_gate) _cooldownUntil[index] = _clock.UtcNow + SlotCooldown;
+                    if (outcome.RestSlot) lock (_gate) _cooldownUntil[index] = _clock.UtcNow + SlotCooldown;
                     _log.Warn($"Worker {index}: deferred (not counted as an attempt): {slot.Path}: {outcome.Error}");
                     break;
                 default:
