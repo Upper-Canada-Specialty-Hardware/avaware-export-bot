@@ -1,6 +1,6 @@
 # Avaware Export Bot
 
-A Windows desktop app that makes sure every AVAproject project (`.apj`) under `T:\` has a Microsoft Access export (`.mdb`) with the same name beside it. For each `.apj` without one, it opens a local copy in AVAproject on a hidden Windows desktop, runs File → Export Project → Microsoft Access (.mdb), answers Metric (Millimeters) when AVAproject asks, quits without saving, and moves the finished `.mdb` next to the `.apj`.
+A Windows desktop app that makes sure every AVAproject project (`.apj`) under `T:\` has a Microsoft Access export (`.mdb`) with the same name beside it. For each `.apj` without one, or whose `.mdb` is older than the `.apj`, it opens a local copy in AVAproject on a hidden Windows desktop, runs File → Export Project → Microsoft Access (.mdb), answers Metric (Millimeters) when AVAproject asks, quits without saving, and moves the finished `.mdb` next to the `.apj`.
 
 Nothing appears on the user's screen while it works: AVAproject runs on its own hidden desktops and is driven with window messages only, never the mouse or keyboard.
 
@@ -50,10 +50,12 @@ The same workflow builds it and attaches the exe and checksum, and later merges 
 - While the app is open and armed, it starts by itself after 60 minutes with no keyboard or mouse input, and stops starting new exports as soon as you touch the mouse or keyboard again.
 - It scans the root when it starts running and then every hour. Newest projects export first.
 - It runs one worker per CPU core minus one, each with its own AVAproject on its own hidden desktop.
-- A failed export is retried on later passes; after 3 failures it is listed under Failures until you press Retry.
+- A failed export is retried on later passes; after 3 failures it is listed under Failures until you press Retry, or until the `.apj` is saved again, which gives it 3 fresh tries.
 - Closing the window hides it to the tray. Exit from the tray menu; with exports running it asks first, and aborted exports go back in the queue.
 
-The `.apj` files on the share are never opened or changed: each export works on a copy in the app's work folder. A `.mdb` that already exists is never overwritten.
+The `.apj` files on the share are never opened or changed: each export works on a copy in the app's work folder.
+
+A `.mdb` older than its `.apj` is out of date: the `.apj` was edited after the export, within the same schedule version. The bot exports it again and swaps the new `.mdb` in with one rename, so the old one stays until the new one is complete. This holds for any `.mdb`, including one made by hand. Every `.mdb` the bot writes carries its `.apj`'s last write time, not the time of the export, so a `.apj` saved while it was being exported shows as out of date and is exported again. A `.mdb` that is open in Access (its `.ldb` beside it) is left alone and tried again in 5 minutes; a read-only one is left alone and counts as a failed attempt.
 
 ## Where it keeps its data
 
