@@ -10,14 +10,113 @@ public sealed class StateStoreTests : IDisposable
 
     private StateStore Open() => new(_dir.Combine("state.db"));
 
-    private static ScannedApj Apj(string path, int daysOld = 0, bool hasMdb = false) =>
-        new(path, 100, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(-daysOld), hasMdb);
+    private static ScannedApj Apj(string path, int daysOld = 0, bool hasMdb = false, bool stale = false) =>
+        new(path, 100, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(-daysOld), hasMdb, stale);
 
     private void Seen(StateStore store, params ScannedApj[] rows)
     {
         var id = store.BeginScan(_now);
         store.UpsertSeen(id, rows, _now);
-        store.FinishScan(id, _now, rows.Length, rows.Count(r => !r.HasMdb), Array.Empty<string>(), completed: true);
+        store.FinishScan(id, _now, rows.Length, rows.Count(r => !r.HasMdb || r.MdbOutOfDate), Array.Empty<string>(), completed: true);
+    }
+
+    [Fact]
+    public void Out_of_date_mdb_queues_a_new_row_and_sends_a_done_row_back()
+    {
+        using var store = Open();
+        Seen(store, Apj(@"T:\new.apj", hasMdb: true, stale: true), Apj(@"T:\a.apj", hasMdb: true));
+        Assert.Equal(FileStatus.Pending, store.Get(@"T:\new.apj")!.Status);
+        Assert.Null(store.Get(@"T:\new.apj")!.DoneUtc);
+        Assert.Equal(FileStatus.Done, store.Get(@"T:\a.apj")!.Status);
+
+        // Saved after its .mdb: the row's time moves on and the .mdb is now older.
+        Seen(store, Apj(@"T:\a.apj", daysOld: -1, hasMdb: true, stale: true));
+        var row = store.Get(@"T:\a.apj")!;
+        Assert.Equal(FileStatus.Pending, row.Status);
+        Assert.Equal(0, row.Attempts);
+        Assert.Null(row.DoneUtc);
+        Assert.Null(row.RetryAfterUtc);
+
+        // Exported again: the new .mdb carries the .apj's time, so it is current.
+        Seen(store, Apj(@"T:\a.apj", daysOld: -1, hasMdb: true));
+        Assert.Equal(FileStatus.Done, store.Get(@"T:\a.apj")!.Status);
+    }
+
+    [Fact]
+    public void Failed_row_saved_again_gets_fresh_attempts_and_an_unchanged_one_stays_failed()
+    {
+        using var store = Open();
+        Seen(store, Apj(@"T:\a.apj"), Apj(@"T:\b.apj"));
+        foreach (var p in new[] { @"T:\a.apj", @"T:\b.apj" })
+        {
+            store.TryClaim(p);
+            store.RecordFailure(p, "load failed", _now, maxAttempts: 1, _now.AddHours(1));
+        }
+
+        Seen(store, Apj(@"T:\a.apj", daysOld: -1), Apj(@"T:\b.apj"));
+        var saved = store.Get(@"T:\a.apj")!;
+        Assert.Equal(FileStatus.Pending, saved.Status);
+        Assert.Equal(0, saved.Attempts);
+        Assert.Null(saved.RetryAfterUtc);
+        Assert.Equal("load failed", saved.LastError);
+        var unchanged = store.Get(@"T:\b.apj")!;
+        Assert.Equal(FileStatus.Failed, unchanged.Status);
+        Assert.Equal(1, unchanged.Attempts);
+        Assert.Equal(@"T:\a.apj", store.ClaimNext(_now)!.Path);
+        Assert.Null(store.ClaimNext(_now));
+    }
+
+    [Fact]
+    public void Failed_row_whose_mdb_is_out_of_date_waits_for_a_new_save()
+    {
+        using var store = Open();
+        Seen(store, Apj(@"T:\a.apj", hasMdb: true, stale: true));
+        store.TryClaim(@"T:\a.apj");
+        store.RecordFailure(@"T:\a.apj", "x", _now, maxAttempts: 1, _now);
+        Seen(store, Apj(@"T:\a.apj", hasMdb: true, stale: true));
+        Assert.Equal(FileStatus.Failed, store.Get(@"T:\a.apj")!.Status);
+        Seen(store, Apj(@"T:\a.apj", daysOld: -1, hasMdb: true, stale: true));
+        Assert.Equal(FileStatus.Pending, store.Get(@"T:\a.apj")!.Status);
+    }
+
+    [Fact]
+    public void Pending_row_waiting_on_a_retry_is_due_at_once_when_saved_again()
+    {
+        using var store = Open();
+        Seen(store, Apj(@"T:\a.apj"));
+        store.ClaimNext(_now);
+        store.RecordFailure(@"T:\a.apj", "x", _now, maxAttempts: 3, _now.AddHours(1));
+        Seen(store, Apj(@"T:\a.apj"));
+        Assert.Null(store.ClaimNext(_now));
+
+        Seen(store, Apj(@"T:\a.apj", daysOld: -1));
+        var row = store.Get(@"T:\a.apj")!;
+        Assert.Equal(0, row.Attempts);
+        Assert.Null(row.RetryAfterUtc);
+        Assert.NotNull(store.ClaimNext(_now));
+    }
+
+    [Fact]
+    public void Exporting_row_is_left_alone_by_a_new_save_or_an_out_of_date_mdb()
+    {
+        using var store = Open();
+        Seen(store, Apj(@"T:\a.apj"));
+        store.ClaimNext(_now);
+        Seen(store, Apj(@"T:\a.apj", daysOld: -1, hasMdb: true, stale: true));
+        Assert.Equal(FileStatus.Exporting, store.Get(@"T:\a.apj")!.Status);
+        Seen(store, Apj(@"T:\a.apj", daysOld: -2));
+        Assert.Equal(FileStatus.Exporting, store.Get(@"T:\a.apj")!.Status);
+    }
+
+    [Fact]
+    public void Failed_row_saved_again_with_a_current_mdb_is_done()
+    {
+        using var store = Open();
+        Seen(store, Apj(@"T:\a.apj"));
+        store.TryClaim(@"T:\a.apj");
+        store.RecordFailure(@"T:\a.apj", "x", _now, maxAttempts: 1, _now);
+        Seen(store, Apj(@"T:\a.apj", daysOld: -1, hasMdb: true));
+        Assert.Equal(FileStatus.Done, store.Get(@"T:\a.apj")!.Status);
     }
 
     [Fact]

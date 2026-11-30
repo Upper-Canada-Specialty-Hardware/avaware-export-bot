@@ -64,6 +64,54 @@ public sealed class ScannerTests : IDisposable
     }
 
     [Fact]
+    public void Apj_saved_after_its_mdb_needs_an_export_and_equal_or_newer_mdb_is_current()
+    {
+        var t = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+        _dir.File("root/p/stale.apj", t);
+        _dir.File("root/p/stale.mdb", t.AddMinutes(-1));
+        _dir.File("root/p/same.apj", t);
+        _dir.File("root/p/same.mdb", t);
+        _dir.File("root/p/newer.apj", t);
+        _dir.File("root/p/newer.mdb", t.AddMinutes(1));
+        _dir.File("root/p/none.apj", t);
+        var (store, scanner) = Make();
+        using (store)
+        {
+            var result = scanner.Run(Root, null, CancellationToken.None);
+            Assert.Equal(4, result.ApjFound);
+            Assert.Equal(2, result.NeedingExport);
+            Assert.Equal(1, result.OutOfDate);
+            Assert.Equal(FileStatus.Pending, store.Get(_dir.Combine("root", "p", "stale.apj"))!.Status);
+            Assert.Equal(FileStatus.Done, store.Get(_dir.Combine("root", "p", "same.apj"))!.Status);
+            Assert.Equal(FileStatus.Done, store.Get(_dir.Combine("root", "p", "newer.apj"))!.Status);
+            Assert.Equal(FileStatus.Pending, store.Get(_dir.Combine("root", "p", "none.apj"))!.Status);
+            Assert.Contains(_log.Lines, l => l.Contains("4 .apj, 2 need a .mdb (1 out of date)"));
+        }
+    }
+
+    [Fact]
+    public void Done_row_goes_back_to_the_queue_when_its_apj_is_saved_after_its_mdb()
+    {
+        var t = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+        var apj = _dir.File("root/p/x.apj", t);
+        _dir.File("root/p/x.mdb", t);
+        var (store, scanner) = Make();
+        using (store)
+        {
+            scanner.Run(Root, null, CancellationToken.None);
+            Assert.Equal(FileStatus.Done, store.Get(apj)!.Status);
+
+            File.SetLastWriteTimeUtc(apj, t.AddHours(2));
+            scanner.Run(Root, null, CancellationToken.None);
+            var row = store.Get(apj)!;
+            Assert.Equal(FileStatus.Pending, row.Status);
+            Assert.Equal(0, row.Attempts);
+            Assert.Null(row.DoneUtc);
+            Assert.Equal(apj, store.ClaimNext(t.AddHours(2))!.Path);
+        }
+    }
+
+    [Fact]
     public void Vanished_apj_rows_are_removed_after_a_finished_scan()
     {
         var gone = _dir.File("root/gone.apj");
