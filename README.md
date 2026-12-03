@@ -20,7 +20,7 @@ The app keeps itself up to date from this repository's releases:
 
 - It checks a minute after it starts and every 6 hours after that. **Check for updates** in the tray menu checks right away.
 - A newer release is downloaded in the background and installed only if its SHA-256 matches the release's checksum file.
-- Once an update is downloaded, the app starts no new exports or scans. Running exports finish, and then it restarts as the new version. It comes back in the same state (Running, Armed or Stopped) with its window shown or hidden as before, and a tray balloon says it was updated. A running export is never cut off.
+- Once an update is downloaded, the app starts no new exports or scans. Running exports and a running scan finish (a scan can take about 20 minutes, and scans run in every state), and then it restarts as the new version. It comes back in the same state (Running, Armed or Stopped) with its window shown or hidden as before, and a tray balloon says it was updated. A running export is never cut off.
 - If the new version doesn't start within a minute, the app puts the old exe back, restarts it and never tries that version again. A newer release is still installed.
 - **Update automatically** in Settings turns this off; **Check for updates** still works.
 - Only exes built by the release workflow update themselves. A build you make yourself shows "Dev build, updates off".
@@ -48,7 +48,9 @@ The same workflow builds it and attaches the exe and checksum, and later merges 
 
 - **Start** exports now, whatever you are doing. **Pause** and **Stop** both stop new exports and let running ones finish; Pause keeps idle auto-start armed, Stop turns it off.
 - While the app is open and armed, it starts by itself after 60 minutes with no keyboard or mouse input, and stops starting new exports as soon as you touch the mouse or keyboard again.
-- It scans the root when it starts running and then every hour. Newest projects export first.
+- It scans the root an hour after the last scan finished, whatever its state (Running, Armed or Stopped), so the queue stays current while it isn't exporting. When the app opens and the last full scan is over an hour old, it scans at once. Exports still only run while it is running. Newest projects export first.
+- **Scan now** (in the window and the tray menu) scans at once, in any state. It is greyed out while a scan is running and while an update waits to be applied.
+- A full walk of `T:\` takes about 20 minutes, so the queue tab says which scan its list comes from, how far a running scan has got, and when the next scan is due.
 - It runs one worker per CPU core minus one, each with its own AVAproject on its own hidden desktop.
 - A failed export is retried on later passes; after 3 failures it is listed under Failures until you press Retry, or until the `.apj` is saved again, which gives it 3 fresh tries.
 - Closing the window hides it to the tray. Exit from the tray menu; with exports running it asks first, and aborted exports go back in the queue.

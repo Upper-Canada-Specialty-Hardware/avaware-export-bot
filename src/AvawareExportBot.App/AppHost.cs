@@ -99,9 +99,10 @@ public sealed class AppHost : IDisposable
             else if (!_holdLogged)
             {
                 _holdLogged = true;
-                var running = Controller.RunningExports;
-                Log.Info($"Update {AppVersion.Format(holdFor.Version)} is ready: starting no new exports" +
-                         (running > 0 ? $" until the {running} running finish." : "; applying now."));
+                // Scans run in every state, so a scan, not only an export, can be what the update waits for.
+                var waitingFor = RunController.DrainWaitText(Controller.RunningExports, Controller.ScanRunning);
+                Log.Info($"Update {AppVersion.Format(holdFor.Version)} is ready: starting no new exports or scans" +
+                         (waitingFor is null ? "; applying now." : $"; waiting for {waitingFor} to finish."));
             }
             Controller.Tick();
             if (holdFor is not null && Controller.IsDrained && Interlocked.Exchange(ref _applyRaised, 1) == 0)

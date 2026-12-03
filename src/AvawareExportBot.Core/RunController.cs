@@ -24,10 +24,14 @@ public sealed record ControllerSnapshot(
     ScanProgress? ScanProgress,
     DateTime? LastScanFinishedUtc,
     DateTime? NextScanUtc,
-    bool UpdateHold = false);
+    bool UpdateHold = false,
+    bool? LastScanCompleted = null,
+    DateTime? ScanStartedUtc = null);
 
 /// <summary>
 /// Decides when exports and scans start. Call <see cref="Tick"/> about once a second from a background timer.
+/// Scans run on their schedule in every state, so the queue stays current while the bot is stopped or paused;
+/// exports start only while Running or IdleRunning.
 /// Leaving Running or IdleRunning never cancels exports already running: they finish and their results are recorded;
 /// only new claims stop. Only <see cref="ShutdownAsync"/> (app exit) cancels running exports.
 /// </summary>
@@ -75,6 +79,8 @@ public sealed class RunController
     private CancellationTokenSource? _scanCts;
     private ScanProgress? _scanProgress;
     private DateTime? _lastScanFinished;
+    private bool? _lastScanCompleted;
+    private DateTime? _scanStarted;
     private StatusCounts _counts = new(0, 0, 0, 0);
     private bool _shuttingDown;
     private bool _updateHold;
@@ -105,6 +111,7 @@ public sealed class RunController
         _lastInputMarker = idle.LastInputMarker;
         // Seeded from the last scan that saw the whole root: one cut short by exit must not delay the next.
         _lastScanFinished = store.LastFinishedScan(completedOnly: true)?.FinishedUtc;
+        _lastScanCompleted = _lastScanFinished is null ? null : true;
         _counts = store.GetCounts();
     }
 
@@ -128,6 +135,24 @@ public sealed class RunController
         set { lock (_gate) _updateHold = value; }
     }
 
+    /// <summary>A scan is running.</summary>
+    public bool ScanRunning
+    {
+        get { lock (_gate) return _scanTask is not null; }
+    }
+
+    /// <summary>
+    /// What a waiting update still waits for, such as "2 export(s) and the scan", or null when nothing runs. Scans run in
+    /// every state, so a scan can be all an update waits for.
+    /// </summary>
+    public static string? DrainWaitText(int runningExports, bool scanRunning) => (runningExports > 0, scanRunning) switch
+    {
+        (true, true) => $"{runningExports} export(s) and the scan",
+        (true, false) => $"{runningExports} export(s)",
+        (false, true) => "the scan",
+        _ => null,
+    };
+
     /// <summary>No export and no scan is running, so the app can restart without cutting anything off.</summary>
     public bool IsDrained
     {
@@ -143,6 +168,29 @@ public sealed class RunController
     /// <summary>The user's Stop button: no new exports, idle auto-run off.</summary>
     public void Stop() => SetState(RunState.Stopped, "stop pressed");
 
+    /// <summary>
+    /// The user's Scan now: starts a scan at once, in any state. Refused (false) while a scan runs, while an update
+    /// waits to be applied, and once the app is exiting. The next scheduled scan counts from this one's finish.
+    /// </summary>
+    public bool ScanNow()
+    {
+        lock (_gate)
+        {
+            var refused = _shuttingDown ? "the app is exiting"
+                : _updateHold ? "an update is waiting to be applied"
+                : _scanTask is not null ? "a scan is already running"
+                : null;
+            if (refused is not null)
+            {
+                _log.Info($"Scan now pressed: not started ({refused}).");
+                return false;
+            }
+            _log.Info("Scan now pressed: scan started.");
+            StartScanLocked();
+            return true;
+        }
+    }
+
     private void SetState(RunState next, string why)
     {
         lock (_gate)
@@ -156,7 +204,8 @@ public sealed class RunController
 
     private static bool IsActive(RunState s) => s is RunState.Running or RunState.IdleRunning;
 
-    /// <summary>One step of the controller: idle rules, scan scheduling, and filling free worker slots.</summary>
+    /// <summary>One step of the controller: idle rules, scan scheduling (in every state), and filling free worker slots
+    /// (only while Running or IdleRunning).</summary>
     public void Tick()
     {
         var settings = _settings();
@@ -183,10 +232,11 @@ public sealed class RunController
                 _lastInputMarker = marker;
             }
 
-            if (IsActive(_state) && !_updateHold)
+            if (!_updateHold)
             {
+                // Scans keep the queue current whatever the state; only exports wait for Start or idle auto-run.
                 if (_scanTask is null && ScanDue(now, settings)) StartScanLocked();
-                FillSlotsLocked(settings);
+                if (IsActive(_state)) FillSlotsLocked(settings);
             }
         }
 
@@ -202,6 +252,7 @@ public sealed class RunController
         var cts = new CancellationTokenSource();
         _scanCts = cts;
         _scanProgress = null;
+        _scanStarted = _clock.UtcNow;
         var progress = new SyncProgress<ScanProgress>(p => { lock (_gate) _scanProgress = p; });
         Task<ScanResult> task;
         try
@@ -218,6 +269,8 @@ public sealed class RunController
             {
                 // A failed scan still counts as a scan, so an unreachable root is retried each interval, not each tick.
                 _lastScanFinished = t.Status == TaskStatus.RanToCompletion ? t.Result.FinishedUtc : _clock.UtcNow;
+                _lastScanCompleted = t.Status == TaskStatus.RanToCompletion && t.Result.Completed;
+                _scanStarted = null;
                 if (t.IsFaulted) _log.Error($"Scan failed: {t.Exception!.GetBaseException().Message}");
                 _scanTask = null;
                 _scanCts = null;
@@ -330,7 +383,8 @@ public sealed class RunController
             }).ToList();
             DateTime? next = _lastScanFinished?.AddMinutes(settings.RescanMinutes);
             return new ControllerSnapshot(_state, _idleTime, TimeSpan.FromMinutes(settings.IdleMinutes), workers, _counts,
-                _scanTask is not null, _scanProgress, _lastScanFinished, next, _updateHold);
+                _scanTask is not null, _scanProgress, _lastScanFinished, next, _updateHold, _lastScanCompleted,
+                _scanTask is not null ? _scanStarted : null);
         }
     }
 
