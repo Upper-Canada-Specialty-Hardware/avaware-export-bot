@@ -99,6 +99,19 @@ public sealed class FakeScanner : IScanRunner
     /// <summary>Throw instead of returning a result.</summary>
     public bool Throw { get; set; }
 
+    /// <summary>Leave the scan running until <see cref="Release"/>.</summary>
+    public bool Hang { get; set; }
+
+    private TaskCompletionSource<ScanResult>? _hung;
+
+    /// <summary>Finishes a hung scan: records its result now and completes it (continuations run on this thread).</summary>
+    public void Release()
+    {
+        var hung = _hung ?? throw new InvalidOperationException("no scan is hung");
+        _hung = null;
+        hung.SetResult(Record());
+    }
+
     public FakeScanner(StateStore store, FakeClock clock)
     {
         _store = store;
@@ -109,16 +122,26 @@ public sealed class FakeScanner : IScanRunner
     {
         Runs++;
         if (Throw) return Task.FromException<ScanResult>(new IOException("scanner crashed"));
+        if (Hang)
+        {
+            _hung = new TaskCompletionSource<ScanResult>();
+            return _hung.Task;
+        }
+        return Task.FromResult(Record());
+    }
+
+    private ScanResult Record()
+    {
         var id = _store.BeginScan(_clock.UtcNow);
         if (Fail)
         {
             // Like the real scanner when the root can't be read: an incomplete scan that saw nothing.
             _store.FinishScan(id, _clock.UtcNow, 0, 0, Array.Empty<string>(), completed: false);
-            return Task.FromResult(new ScanResult(id, 0, 0, 0, false, _clock.UtcNow));
+            return new ScanResult(id, 0, 0, 0, false, _clock.UtcNow);
         }
         _store.UpsertSeen(id, NextResult, _clock.UtcNow);
         var needing = NextResult.Count(r => !r.HasMdb || r.MdbOutOfDate);
         _store.FinishScan(id, _clock.UtcNow, NextResult.Count, needing, Array.Empty<string>(), completed: true);
-        return Task.FromResult(new ScanResult(id, NextResult.Count, needing, 0, true, _clock.UtcNow, NextResult.Count(r => r.MdbOutOfDate)));
+        return new ScanResult(id, NextResult.Count, needing, 0, true, _clock.UtcNow, NextResult.Count(r => r.MdbOutOfDate));
     }
 }

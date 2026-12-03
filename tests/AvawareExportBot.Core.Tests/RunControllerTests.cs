@@ -37,12 +37,13 @@ public sealed class RunControllerTests : IDisposable
     }
 
     [Fact]
-    public void Starts_armed_and_does_nothing_until_started_or_idle()
+    public void Starts_armed_and_scans_but_exports_nothing_until_started_or_idle()
     {
         Files(3);
         Step();
         Assert.Equal(RunState.Armed, _c.State);
-        Assert.Equal(0, _scanner.Runs);
+        Assert.Equal(1, _scanner.Runs);
+        Assert.Equal(3, _store.GetCounts().Pending);
         Assert.Empty(_runner.Calls);
     }
 
@@ -203,21 +204,170 @@ public sealed class RunControllerTests : IDisposable
     }
 
     [Fact]
-    public void Scans_run_on_entry_then_hourly_and_never_while_stopped_or_armed()
+    public void Scans_run_hourly_in_every_state()
     {
         Files(0);
-        Step();
-        Assert.Equal(0, _scanner.Runs);
-        _c.Start();
-        Step();
+        Step(); // The app is armed at launch and has no scan yet.
         Assert.Equal(1, _scanner.Runs);
         Step(TimeSpan.FromMinutes(59));
         Assert.Equal(1, _scanner.Runs);
         Step(TimeSpan.FromMinutes(1));
         Assert.Equal(2, _scanner.Runs);
+
+        _c.Stop();
+        Step(TimeSpan.FromMinutes(60));
+        Assert.Equal(3, _scanner.Runs);
+
+        _c.Start();
+        Step(); // Starting does not scan again while the last scan is under an hour old.
+        Assert.Equal(3, _scanner.Runs);
+        Step(TimeSpan.FromMinutes(60));
+        Assert.Equal(4, _scanner.Runs);
+
         _c.Pause();
-        Step(TimeSpan.FromHours(3));
+        Step(TimeSpan.FromMinutes(60));
+        Assert.Equal(5, _scanner.Runs);
+    }
+
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("pause")]
+    public void Stopped_and_paused_scan_when_due_and_start_no_export(string button)
+    {
+        Files(3);
+        if (button == "stop") _c.Stop(); else _c.Pause();
+        Step();
+        Assert.Equal(1, _scanner.Runs);
+        Assert.Equal(3, _store.GetCounts().Pending);
+        Step(TimeSpan.FromMinutes(60));
         Assert.Equal(2, _scanner.Runs);
+        Assert.Empty(_runner.Calls);
+    }
+
+    [Theory]
+    [InlineData(RunState.Armed)]
+    [InlineData(RunState.Stopped)]
+    public void A_relaunch_with_a_stale_last_scan_scans_at_once_without_exporting(RunState given)
+    {
+        Files(1);
+        Step();
+        Assert.Equal(1, _scanner.Runs);
+
+        _clock.Advance(TimeSpan.FromMinutes(61));
+        var relaunched = new RunController(_store, _runner, _scanner, _idle, _clock, _log, () => _settings, given);
+        relaunched.Tick();
+        Assert.Equal(2, _scanner.Runs);
+        Assert.Empty(_runner.Calls);
+    }
+
+    [Fact]
+    public void A_relaunch_with_a_fresh_last_scan_waits_for_the_interval()
+    {
+        Files(1);
+        Step();
+        _clock.Advance(TimeSpan.FromMinutes(30));
+        var relaunched = new RunController(_store, _runner, _scanner, _idle, _clock, _log, () => _settings, RunState.Stopped);
+        relaunched.Tick();
+        Assert.Equal(1, _scanner.Runs);
+        Assert.True(relaunched.Snapshot().LastScanCompleted);
+    }
+
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("pause")]
+    [InlineData("start")]
+    public void Scan_now_scans_at_once_in_any_state_and_the_schedule_counts_from_it(string button)
+    {
+        Files(1);
+        Step();
+        Assert.Equal(1, _scanner.Runs);
+        if (button == "stop") _c.Stop(); else if (button == "pause") _c.Pause(); else _c.Start();
+        Step(TimeSpan.FromMinutes(10));
+        Assert.Equal(1, _scanner.Runs);
+
+        Assert.True(_c.ScanNow());
+        Assert.Equal(2, _scanner.Runs);
+        Assert.Contains(_log.Lines, l => l == "INFO Scan now pressed: scan started.");
+        Step(TimeSpan.FromMinutes(59));
+        Assert.Equal(2, _scanner.Runs);
+        Step(TimeSpan.FromMinutes(1));
+        Assert.Equal(3, _scanner.Runs);
+    }
+
+    [Fact]
+    public void Scan_now_is_refused_while_a_scan_runs()
+    {
+        Files(1);
+        _scanner.Hang = true;
+        Step();
+        Assert.Equal(1, _scanner.Runs);
+        var snap = _c.Snapshot();
+        Assert.True(snap.Scanning);
+        Assert.True(_c.ScanRunning);
+        Assert.Equal(_clock.UtcNow, snap.ScanStartedUtc);
+
+        Assert.False(_c.ScanNow());
+        Assert.Equal(1, _scanner.Runs);
+        Assert.Contains(_log.Lines, l => l == "INFO Scan now pressed: not started (a scan is already running).");
+
+        _scanner.Hang = false;
+        _scanner.Release();
+        snap = _c.Snapshot();
+        Assert.False(snap.Scanning);
+        Assert.False(_c.ScanRunning);
+        Assert.Null(snap.ScanStartedUtc);
+        Assert.True(_c.ScanNow());
+        Assert.Equal(2, _scanner.Runs);
+    }
+
+    [Theory]
+    [InlineData(2, true, "2 export(s) and the scan")]
+    [InlineData(2, false, "2 export(s)")]
+    [InlineData(0, true, "the scan")]
+    [InlineData(0, false, null)]
+    public void An_update_says_what_it_waits_for(int exports, bool scanning, string? expected)
+    {
+        Assert.Equal(expected, RunController.DrainWaitText(exports, scanning));
+    }
+
+    [Fact]
+    public void Scan_now_is_refused_during_an_update_hold()
+    {
+        _c.UpdateHold = true;
+        Assert.False(_c.ScanNow());
+        Step();
+        Assert.Equal(0, _scanner.Runs);
+        Assert.Contains(_log.Lines, l => l.Contains("not started (an update is waiting to be applied)"));
+    }
+
+    [Fact]
+    public async Task Scan_now_is_refused_once_the_app_is_exiting()
+    {
+        await _c.ShutdownAsync(TimeSpan.FromSeconds(1));
+        Assert.False(_c.ScanNow());
+        Assert.Equal(0, _scanner.Runs);
+    }
+
+    [Fact]
+    public void Snapshot_says_whether_the_last_scan_saw_the_whole_root()
+    {
+        Files(1);
+        Assert.Null(_c.Snapshot().LastScanCompleted);
+        Step();
+        Assert.True(_c.Snapshot().LastScanCompleted);
+
+        _scanner.Fail = true;
+        Step(TimeSpan.FromMinutes(60));
+        Assert.False(_c.Snapshot().LastScanCompleted);
+
+        _scanner.Fail = false;
+        _scanner.Throw = true;
+        Step(TimeSpan.FromMinutes(60));
+        Assert.False(_c.Snapshot().LastScanCompleted);
+
+        _scanner.Throw = false;
+        Step(TimeSpan.FromMinutes(60));
+        Assert.True(_c.Snapshot().LastScanCompleted);
     }
 
     [Fact]

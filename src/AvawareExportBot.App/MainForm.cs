@@ -18,6 +18,7 @@ public sealed class MainForm : Form
     private readonly Button _start = new() { Text = "Start", AutoSize = true };
     private readonly Button _pause = new() { Text = "Pause", AutoSize = true };
     private readonly Button _stop = new() { Text = "Stop", AutoSize = true };
+    private readonly Button _scanNow = new() { Text = "Scan now", AutoSize = true };
     private readonly Button _settingsButton = new() { Text = "Settings…", AutoSize = true };
     private readonly Label _stateLabel = new() { AutoSize = true, Padding = new Padding(12, 8, 0, 0), Font = new Font(SystemFonts.MessageBoxFont!, FontStyle.Bold) };
     private readonly Label _counters = new() { AutoSize = true, Padding = new Padding(6, 4, 0, 4) };
@@ -63,7 +64,7 @@ public sealed class MainForm : Form
         LoadBounds();
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(4), WrapContents = false };
-        top.Controls.AddRange(new Control[] { _start, _pause, _stop, _settingsButton, _stateLabel });
+        top.Controls.AddRange(new Control[] { _start, _pause, _stop, _scanNow, _settingsButton, _stateLabel });
 
         var workersBox = new GroupBox { Text = "Workers", Dock = DockStyle.Fill, Padding = new Padding(6) };
         _workers.Dock = DockStyle.Fill;
@@ -93,6 +94,7 @@ public sealed class MainForm : Form
         _start.Click += (_, _) => { _host.Controller.Start(); RefreshNow(); };
         _pause.Click += (_, _) => { _host.Controller.Pause(); RefreshNow(); };
         _stop.Click += (_, _) => { _host.Controller.Stop(); RefreshNow(); };
+        _scanNow.Click += (_, _) => { ScanNow(); RefreshNow(); };
         _settingsButton.Click += (_, _) => OpenSettings();
         _host.UpdateReadyToApply += staged =>
         {
@@ -196,6 +198,8 @@ public sealed class MainForm : Form
         menu.Items.Add("Start", null, (_, _) => _host.Controller.Start());
         menu.Items.Add("Pause", null, (_, _) => _host.Controller.Pause());
         menu.Items.Add("Stop", null, (_, _) => _host.Controller.Stop());
+        var scanNow = menu.Items.Add("Scan now", null, (_, _) => ScanNow());
+        menu.Opening += (_, _) => scanNow.Enabled = CanScanNow(_host.Controller.Snapshot());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Check for updates", null, async (_, _) => await CheckForUpdatesAsync());
         menu.Items.Add(new ToolStripSeparator());
@@ -203,6 +207,16 @@ public sealed class MainForm : Form
         _tray.ContextMenuStrip = menu;
         _tray.DoubleClick += (_, _) => ShowFromTray();
     }
+
+    /// <summary>Scan now from the window or the tray: scans at once in any state, then reloads the lists.</summary>
+    private void ScanNow()
+    {
+        _host.Controller.ScanNow();
+        _lastListLoad = DateTime.MinValue;
+    }
+
+    /// <summary>The controller refuses a scan while one runs or an update waits (and at exit), so the controls do too.</summary>
+    private static bool CanScanNow(ControllerSnapshot snap) => !snap.Scanning && !snap.UpdateHold;
 
     private async Task CheckForUpdatesAsync()
     {
@@ -243,6 +257,7 @@ public sealed class MainForm : Form
         _start.Enabled = snap.State != RunState.Running;
         _pause.Enabled = snap.State != RunState.Armed;
         _stop.Enabled = snap.State != RunState.Stopped;
+        _scanNow.Enabled = CanScanNow(snap);
         _stateLabel.Text = snap.State switch
         {
             RunState.Stopped => "Stopped",
@@ -255,10 +270,11 @@ public sealed class MainForm : Form
         if (snap.UpdateHold && holdingFor is not null)
         {
             var running = snap.Workers.Count(w => w.ApjPath is not null);
-            _stateLabel.Text = $"Updating to {AppVersion.Format(holdingFor.Version)}: waiting for {running} export(s) to finish";
+            var waitingFor = RunController.DrainWaitText(running, snap.Scanning) ?? "nothing";
+            _stateLabel.Text = $"Updating to {AppVersion.Format(holdingFor.Version)}: waiting for {waitingFor} to finish";
         }
         _updateLabel.Text = !_host.Updates.ReleaseBuild ? "Dev build, updates off"
-            : holdingFor is not null ? $"Update {AppVersion.Format(holdingFor.Version)} ready: applies when no export is running"
+            : holdingFor is not null ? $"Update {AppVersion.Format(holdingFor.Version)} ready: applies when no export or scan is running"
             : _host.Updates.Staged is { } staged ? $"Update {AppVersion.Format(staged.Version)} downloaded; automatic updates are off"
             : $"Updates: {_host.Updates.Status}";
         if (_startupNotice is not null)
@@ -297,10 +313,12 @@ public sealed class MainForm : Form
 
         if (now - _lastListLoad >= TimeSpan.FromSeconds(5)) LoadListsInBackground(snap);
 
-        // One balloon when a pass of the backlog completes: work was outstanding, and now nothing is pending or exporting.
+        // One balloon when a pass of the backlog completes: the bot exported something, and now nothing is pending or
+        // exporting. Only an export arms it, because scans run while stopped too and can empty the queue on their own
+        // (a .apj removed, or its .mdb made by hand), which is no pass of the bot's.
         var outstanding = c.Pending + c.Exporting;
-        if (outstanding > 0) _hadWork = true;
-        else if (_hadWork && !snap.Scanning)
+        if (c.Exporting > 0) _hadWork = true;
+        else if (outstanding == 0 && _hadWork && !snap.Scanning)
         {
             _tray.ShowBalloonTip(5000, "Avaware Export Bot", $"Backlog done: {c.Done:N0} exported, {c.Failed:N0} failed.", ToolTipIcon.Info);
             _hadWork = false;
@@ -342,10 +360,7 @@ public sealed class MainForm : Form
 
     private void ShowLists(IReadOnlyList<FileRow> pending, IReadOnlyList<FileRow> failed, ControllerSnapshot snap)
     {
-        var total = snap.Counts.Pending;
-        _queueInfo.Text = total == 0
-            ? $"Nothing waiting. Next scan {(snap.NextScanUtc is null ? "when started" : "at " + snap.NextScanUtc.Value.ToLocalTime().ToString("t", CultureInfo.CurrentCulture))}."
-            : $"Showing newest {pending.Count:N0} of {total:N0} pending.";
+        _queueInfo.Text = QueueText.Describe(snap, pending.Count, DateTime.UtcNow, TimeZoneInfo.Local, CultureInfo.CurrentCulture);
         Fill(_queue, pending, r => new[]
         {
             Path.GetFileName(r.Path), Path.GetDirectoryName(r.Path) ?? "", FormatSize(r.SizeBytes),
