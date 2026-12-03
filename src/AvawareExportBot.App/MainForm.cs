@@ -18,6 +18,7 @@ public sealed class MainForm : Form
     private readonly Button _start = new() { Text = "Start", AutoSize = true };
     private readonly Button _pause = new() { Text = "Pause", AutoSize = true };
     private readonly Button _stop = new() { Text = "Stop", AutoSize = true };
+    private readonly Button _scanNow = new() { Text = "Scan now", AutoSize = true };
     private readonly Button _settingsButton = new() { Text = "Settings…", AutoSize = true };
     private readonly Label _stateLabel = new() { AutoSize = true, Padding = new Padding(12, 8, 0, 0), Font = new Font(SystemFonts.MessageBoxFont!, FontStyle.Bold) };
     private readonly Label _counters = new() { AutoSize = true, Padding = new Padding(6, 4, 0, 4) };
@@ -63,7 +64,7 @@ public sealed class MainForm : Form
         LoadBounds();
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(4), WrapContents = false };
-        top.Controls.AddRange(new Control[] { _start, _pause, _stop, _settingsButton, _stateLabel });
+        top.Controls.AddRange(new Control[] { _start, _pause, _stop, _scanNow, _settingsButton, _stateLabel });
 
         var workersBox = new GroupBox { Text = "Workers", Dock = DockStyle.Fill, Padding = new Padding(6) };
         _workers.Dock = DockStyle.Fill;
@@ -93,6 +94,7 @@ public sealed class MainForm : Form
         _start.Click += (_, _) => { _host.Controller.Start(); RefreshNow(); };
         _pause.Click += (_, _) => { _host.Controller.Pause(); RefreshNow(); };
         _stop.Click += (_, _) => { _host.Controller.Stop(); RefreshNow(); };
+        _scanNow.Click += (_, _) => { ScanNow(); RefreshNow(); };
         _settingsButton.Click += (_, _) => OpenSettings();
         _host.UpdateReadyToApply += staged =>
         {
@@ -196,6 +198,8 @@ public sealed class MainForm : Form
         menu.Items.Add("Start", null, (_, _) => _host.Controller.Start());
         menu.Items.Add("Pause", null, (_, _) => _host.Controller.Pause());
         menu.Items.Add("Stop", null, (_, _) => _host.Controller.Stop());
+        var scanNow = menu.Items.Add("Scan now", null, (_, _) => ScanNow());
+        menu.Opening += (_, _) => scanNow.Enabled = CanScanNow(_host.Controller.Snapshot());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Check for updates", null, async (_, _) => await CheckForUpdatesAsync());
         menu.Items.Add(new ToolStripSeparator());
@@ -203,6 +207,16 @@ public sealed class MainForm : Form
         _tray.ContextMenuStrip = menu;
         _tray.DoubleClick += (_, _) => ShowFromTray();
     }
+
+    /// <summary>Scan now from the window or the tray: scans at once in any state, then reloads the lists.</summary>
+    private void ScanNow()
+    {
+        _host.Controller.ScanNow();
+        _lastListLoad = DateTime.MinValue;
+    }
+
+    /// <summary>The controller refuses a scan while one runs or an update waits (and at exit), so the controls do too.</summary>
+    private static bool CanScanNow(ControllerSnapshot snap) => !snap.Scanning && !snap.UpdateHold;
 
     private async Task CheckForUpdatesAsync()
     {
@@ -243,6 +257,7 @@ public sealed class MainForm : Form
         _start.Enabled = snap.State != RunState.Running;
         _pause.Enabled = snap.State != RunState.Armed;
         _stop.Enabled = snap.State != RunState.Stopped;
+        _scanNow.Enabled = CanScanNow(snap);
         _stateLabel.Text = snap.State switch
         {
             RunState.Stopped => "Stopped",
@@ -342,10 +357,7 @@ public sealed class MainForm : Form
 
     private void ShowLists(IReadOnlyList<FileRow> pending, IReadOnlyList<FileRow> failed, ControllerSnapshot snap)
     {
-        var total = snap.Counts.Pending;
-        _queueInfo.Text = total == 0
-            ? $"Nothing waiting. Next scan {(snap.NextScanUtc is null ? "when started" : "at " + snap.NextScanUtc.Value.ToLocalTime().ToString("t", CultureInfo.CurrentCulture))}."
-            : $"Showing newest {pending.Count:N0} of {total:N0} pending.";
+        _queueInfo.Text = QueueText.Describe(snap, pending.Count, DateTime.UtcNow, TimeZoneInfo.Local, CultureInfo.CurrentCulture);
         Fill(_queue, pending, r => new[]
         {
             Path.GetFileName(r.Path), Path.GetDirectoryName(r.Path) ?? "", FormatSize(r.SizeBytes),
