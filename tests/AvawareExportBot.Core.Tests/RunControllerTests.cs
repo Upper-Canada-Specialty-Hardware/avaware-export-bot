@@ -207,7 +207,7 @@ public sealed class RunControllerTests : IDisposable
     public void Scans_run_hourly_in_every_state()
     {
         Files(0);
-        Step(); // armed at launch, with no scan yet
+        Step(); // The app is armed at launch and has no scan yet.
         Assert.Equal(1, _scanner.Runs);
         Step(TimeSpan.FromMinutes(59));
         Assert.Equal(1, _scanner.Runs);
@@ -219,7 +219,7 @@ public sealed class RunControllerTests : IDisposable
         Assert.Equal(3, _scanner.Runs);
 
         _c.Start();
-        Step(); // starting does not scan again while the last scan is under an hour old
+        Step(); // Starting does not scan again while the last scan is under an hour old.
         Assert.Equal(3, _scanner.Runs);
         Step(TimeSpan.FromMinutes(60));
         Assert.Equal(4, _scanner.Runs);
@@ -303,6 +303,7 @@ public sealed class RunControllerTests : IDisposable
         Assert.Equal(1, _scanner.Runs);
         var snap = _c.Snapshot();
         Assert.True(snap.Scanning);
+        Assert.True(_c.ScanRunning);
         Assert.Equal(_clock.UtcNow, snap.ScanStartedUtc);
 
         Assert.False(_c.ScanNow());
@@ -313,9 +314,20 @@ public sealed class RunControllerTests : IDisposable
         _scanner.Release();
         snap = _c.Snapshot();
         Assert.False(snap.Scanning);
+        Assert.False(_c.ScanRunning);
         Assert.Null(snap.ScanStartedUtc);
         Assert.True(_c.ScanNow());
         Assert.Equal(2, _scanner.Runs);
+    }
+
+    [Theory]
+    [InlineData(2, true, "2 export(s) and the scan")]
+    [InlineData(2, false, "2 export(s)")]
+    [InlineData(0, true, "the scan")]
+    [InlineData(0, false, null)]
+    public void An_update_says_what_it_waits_for(int exports, bool scanning, string? expected)
+    {
+        Assert.Equal(expected, RunController.DrainWaitText(exports, scanning));
     }
 
     [Fact]

@@ -20,7 +20,7 @@ The app keeps itself up to date from this repository's releases:
 
 - It checks a minute after it starts and every 6 hours after that. **Check for updates** in the tray menu checks right away.
 - A newer release is downloaded in the background and installed only if its SHA-256 matches the release's checksum file.
-- Once an update is downloaded, the app starts no new exports or scans. Running exports finish, and then it restarts as the new version. It comes back in the same state (Running, Armed or Stopped) with its window shown or hidden as before, and a tray balloon says it was updated. A running export is never cut off.
+- Once an update is downloaded, the app starts no new exports or scans. Running exports and a running scan finish (a scan can take about 20 minutes, and scans run in every state), and then it restarts as the new version. It comes back in the same state (Running, Armed or Stopped) with its window shown or hidden as before, and a tray balloon says it was updated. A running export is never cut off.
 - If the new version doesn't start within a minute, the app puts the old exe back, restarts it and never tries that version again. A newer release is still installed.
 - **Update automatically** in Settings turns this off; **Check for updates** still works.
 - Only exes built by the release workflow update themselves. A build you make yourself shows "Dev build, updates off".

@@ -53,6 +53,23 @@ public sealed class QueueTextTests
     }
 
     [Fact]
+    public void A_scan_that_started_on_another_day_shows_its_date()
+    {
+        var text = Describe(Snap(scanning: true, scanStarted: Now.AddHours(-18)));
+        Assert.EndsWith("Scan running since 12/02/2026 23:50: 0 folders, 0 .apj so far. The list fills in as it goes.", text);
+    }
+
+    [Fact]
+    public void A_list_loaded_after_the_count_never_contradicts_it()
+    {
+        // A running scan committed rows between the snapshot's count and the list query.
+        var empty = Snap(scanning: true, scanStarted: Now);
+        Assert.StartsWith("Showing newest 500 of 500 pending.", Describe(empty, shown: 500));
+        var fewer = Snap(pending: 200, scanning: true, scanStarted: Now);
+        Assert.StartsWith("Showing newest 700 of 700 pending.", Describe(fewer, shown: 700));
+    }
+
+    [Fact]
     public void A_due_scan_never_shows_a_time_that_has_passed()
     {
         var text = Describe(Snap(lastFinished: Now.AddDays(-2), next: Now.AddDays(-2).AddHours(1), lastCompleted: true));

@@ -135,6 +135,24 @@ public sealed class RunController
         set { lock (_gate) _updateHold = value; }
     }
 
+    /// <summary>A scan is running.</summary>
+    public bool ScanRunning
+    {
+        get { lock (_gate) return _scanTask is not null; }
+    }
+
+    /// <summary>
+    /// What a waiting update still waits for, such as "2 export(s) and the scan", or null when nothing runs. Scans run in
+    /// every state, so a scan can be all an update waits for.
+    /// </summary>
+    public static string? DrainWaitText(int runningExports, bool scanRunning) => (runningExports > 0, scanRunning) switch
+    {
+        (true, true) => $"{runningExports} export(s) and the scan",
+        (true, false) => $"{runningExports} export(s)",
+        (false, true) => "the scan",
+        _ => null,
+    };
+
     /// <summary>No export and no scan is running, so the app can restart without cutting anything off.</summary>
     public bool IsDrained
     {

@@ -15,7 +15,9 @@ public static class QueueText
     /// <param name="culture">The culture numbers and times are formatted with.</param>
     public static string Describe(ControllerSnapshot snap, int shown, DateTime utcNow, TimeZoneInfo zone, CultureInfo culture)
     {
-        var total = snap.Counts.Pending;
+        // The count comes from the snapshot and the list from a later query, and a running scan commits rows in between,
+        // so the list can hold more than the count: never say nothing is waiting above rows, nor "700 of 200".
+        var total = Math.Max(snap.Counts.Pending, shown);
         var queue = total == 0
             ? "Nothing waiting."
             : string.Format(culture, "Showing newest {0:N0} of {1:N0} pending.", shown, total);
@@ -27,12 +29,14 @@ public static class QueueText
         DateTime Local(DateTime utc) => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), zone);
         string Time(DateTime utc) => Local(utc).ToString("t", culture);
         string Stamp(DateTime utc) => Local(utc).ToString("g", culture);
+        // A time alone reads as today, so a moment on another day shows its date as well.
+        string TimeOrStamp(DateTime utc) => Local(utc).Date == Local(utcNow).Date ? Time(utc) : Stamp(utc);
 
         if (snap.Scanning)
         {
             var p = snap.ScanProgress;
             return string.Format(culture, "Scan running since {0}: {1:N0} folders, {2:N0} .apj so far. The list fills in as it goes.",
-                Time(snap.ScanStartedUtc ?? utcNow), p?.DirectoriesSeen ?? 0, p?.ApjFound ?? 0);
+                TimeOrStamp(snap.ScanStartedUtc ?? utcNow), p?.DirectoriesSeen ?? 0, p?.ApjFound ?? 0);
         }
 
         if (snap.LastScanFinishedUtc is not { } last)
@@ -44,9 +48,7 @@ public static class QueueText
 
         string next;
         if (snap.UpdateHold) next = "No scan until the update is applied.";
-        else if (snap.NextScanUtc is { } due && due > utcNow)
-            // A time alone is ambiguous once the next scan is on another day (the interval can be up to a week).
-            next = $"Next scan at {(Local(due).Date == Local(utcNow).Date ? Time(due) : Stamp(due))}.";
+        else if (snap.NextScanUtc is { } due && due > utcNow) next = $"Next scan at {TimeOrStamp(due)}.";
         else next = "Next scan starting now.";
         return from + " " + next;
     }

@@ -270,10 +270,11 @@ public sealed class MainForm : Form
         if (snap.UpdateHold && holdingFor is not null)
         {
             var running = snap.Workers.Count(w => w.ApjPath is not null);
-            _stateLabel.Text = $"Updating to {AppVersion.Format(holdingFor.Version)}: waiting for {running} export(s) to finish";
+            var waitingFor = RunController.DrainWaitText(running, snap.Scanning) ?? "nothing";
+            _stateLabel.Text = $"Updating to {AppVersion.Format(holdingFor.Version)}: waiting for {waitingFor} to finish";
         }
         _updateLabel.Text = !_host.Updates.ReleaseBuild ? "Dev build, updates off"
-            : holdingFor is not null ? $"Update {AppVersion.Format(holdingFor.Version)} ready: applies when no export is running"
+            : holdingFor is not null ? $"Update {AppVersion.Format(holdingFor.Version)} ready: applies when no export or scan is running"
             : _host.Updates.Staged is { } staged ? $"Update {AppVersion.Format(staged.Version)} downloaded; automatic updates are off"
             : $"Updates: {_host.Updates.Status}";
         if (_startupNotice is not null)
@@ -312,10 +313,12 @@ public sealed class MainForm : Form
 
         if (now - _lastListLoad >= TimeSpan.FromSeconds(5)) LoadListsInBackground(snap);
 
-        // One balloon when a pass of the backlog completes: work was outstanding, and now nothing is pending or exporting.
+        // One balloon when a pass of the backlog completes: the bot exported something, and now nothing is pending or
+        // exporting. Only an export arms it, because scans run while stopped too and can empty the queue on their own
+        // (a .apj removed, or its .mdb made by hand), which is no pass of the bot's.
         var outstanding = c.Pending + c.Exporting;
-        if (outstanding > 0) _hadWork = true;
-        else if (_hadWork && !snap.Scanning)
+        if (c.Exporting > 0) _hadWork = true;
+        else if (outstanding == 0 && _hadWork && !snap.Scanning)
         {
             _tray.ShowBalloonTip(5000, "Avaware Export Bot", $"Backlog done: {c.Done:N0} exported, {c.Failed:N0} failed.", ToolTipIcon.Info);
             _hadWork = false;
