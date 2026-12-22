@@ -21,4 +21,4 @@ pull request, every open sub-issue and the parent.
 
 ### tests
 
-<!-- what proves the change: suites run and their results, tests added, checks by hand. -->
+<!-- what proves the change: tests added or changed, what ci runs, checks by hand. -->
