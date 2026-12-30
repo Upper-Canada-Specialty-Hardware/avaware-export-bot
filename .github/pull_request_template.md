@@ -14,7 +14,7 @@ that carries this change. leave the sub-heading out when there is nothing a user
 ### notes
 
 <!--
-what a reviewer or the next developer should know: deploy steps, follow-ups, risks. none when
+what has to be known before or after the merge: deploy steps, follow-ups, risks. none when
 there is nothing. end with a closes #N line for each issue the merge closes: in a parent's
 pull request, every open sub-issue and the parent.
 -->
