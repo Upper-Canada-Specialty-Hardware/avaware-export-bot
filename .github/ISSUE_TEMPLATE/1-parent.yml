@@ -5,7 +5,7 @@ body:
     id: description
     attributes:
       label: description
-      description: what is wanted and why. enough for someone else to guess its size.
+      description: the requirement as it was communicated, and nothing else. its spike finds out the rest.
     validations:
       required: true
   - type: dropdown
